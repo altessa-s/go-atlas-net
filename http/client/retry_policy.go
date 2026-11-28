@@ -85,7 +85,7 @@ var defaultRetryableStatuses = DefaultRetryableStatuses()
 //	}
 func DefaultRetryPolicy(ctx context.Context, resp *http.Response, err error) (bool, error) {
 	if err != nil {
-		classified := classifyTransportError(ctx, err)
+		classified := classifyTransportError(ctx, err, false)
 		if retryable(classified) {
 			return true, err
 		}
