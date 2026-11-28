@@ -1318,6 +1318,7 @@ func (c *retryCall) try(ctx context.Context) error {
 // applyPolicy classifies an attempt's outcome with the caller's
 // RetryPolicyHandler.
 func (c *retryCall) applyPolicy(ctx context.Context, resp *http.Response, err error) error {
+	ctx = context.WithValue(ctx, retryPolicyBreakerDisabledKey{}, c.rt.breakerDisabled)
 	retry, policyErr := c.rt.retryPolicyHandler(ctx, resp, err)
 	// The handler's error is logged, stored and returned: it renders
 	// trusted text only, as a transport error does (it may quote
