@@ -215,6 +215,10 @@ func newCircuitBreakerClient(opts options) *circuitBreakerClient {
 		httpClient = applySSRFProtection(httpClient, opts)
 	}
 
+	if opts.withoutCircuitBreaker {
+		return &circuitBreakerClient{disabled: true, client: httpClient}
+	}
+
 	// Generate circuit breaker name
 	var cbName string
 	if opts.breakerName != "" {
@@ -224,7 +228,6 @@ func newCircuitBreakerClient(opts options) *circuitBreakerClient {
 	}
 
 	client := &circuitBreakerClient{
-		disabled:            opts.withoutCircuitBreaker,
 		client:              httpClient,
 		logger:              opts.logger,
 		observer:            opts.observer,
@@ -393,6 +396,17 @@ func closeIdleConnections(rt http.RoundTripper) {
 
 // newCircuitBreakerRoundTripper creates a new round tripper with host-specific circuit breaker support
 func (c *circuitBreakerClient) newCircuitBreakerRoundTripper(next http.RoundTripper) http.RoundTripper {
+	if c.disabled {
+		return idleClosingRoundTripper{next: next, RoundTripperFunc: func(req *http.Request) (*http.Response, error) {
+			res, err := next.RoundTrip(req)
+			if err != nil {
+				return nil, redactTransportError(err)
+			}
+
+			return res, nil
+		}}
+	}
+
 	return idleClosingRoundTripper{next: next, RoundTripperFunc: func(req *http.Request) (*http.Response, error) {
 		invoked := false
 
@@ -408,17 +422,7 @@ func (c *circuitBreakerClient) newCircuitBreakerRoundTripper(next http.RoundTrip
 			return res, err
 		}
 
-		var (
-			res *http.Response
-			err error
-		)
-
-		if c.disabled {
-			res, err = attempt() //nolint:bodyclose
-		} else {
-			res, err = c.getBreakerForHost(req.URL.Host).Execute(attempt)
-		}
-
+		res, err := c.getBreakerForHost(req.URL.Host).Execute(attempt)
 		if err != nil {
 			if !invoked && req.Body != nil {
 				// Rejected before delegation (an open or saturated breaker):

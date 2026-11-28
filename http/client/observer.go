@@ -125,6 +125,10 @@ func defaultObserver() Observer { return NoopObserver{} }
 
 // States implements [Breakers].
 func (c *circuitBreakerClient) States() []gobreaker.State {
+	if c.disabled {
+		return []gobreaker.State{gobreaker.StateClosed}
+	}
+
 	// Snapshot under the lock and query State() after releasing it: State()
 	// may run OnStateChange synchronously, and a user callback that issues a
 	// request to a new host needs the write lock.
