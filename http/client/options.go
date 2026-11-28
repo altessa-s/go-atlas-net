@@ -156,15 +156,15 @@ type options struct {
 	// supplied with WithClient (on a copy; the caller's client is unchanged).
 	// Set it with the generated WithoutRedirects.
 	withoutRedirects bool `opt:"Redirects" optval:"invert"`
-	// withoutCircuitBreaker disables the circuit breakers: no breaker is
-	// consulted, so none rejects a request and every request reaches the
-	// transport, whose errors keep their bounded, redacted text. The breaker
-	// options (WithBreaker*, WithCircuitBreakerSettings, WithMaxHostBreakers)
-	// then have no effect, IsCircuitBreakerOpen never matches, Breakers
-	// reports every breaker closed and the Observer receives no breaker
-	// events. Set it with the generated WithoutCircuitBreaker when the
-	// caller classifies failures and schedules retries itself, for example
-	// from a work queue.
+	// withoutCircuitBreaker disables this client's circuit breakers.
+	// Transport errors retain their bounded causes and redacted text.
+	// The breaker options (WithBreaker*, WithCircuitBreakerSettings,
+	// WithMaxHostBreakers) have no effect, Breakers reports closed states
+	// and no configured hosts, and the Observer receives no breaker events.
+	// IsCircuitBreakerOpen can still match errors from a downstream breaker.
+	// Set it with the generated WithoutCircuitBreaker when the caller
+	// classifies failures and schedules retries itself, for example from
+	// a work queue.
 	withoutCircuitBreaker bool `opt:"CircuitBreaker" optval:"invert"`
 	logger                *slog.Logger
 	limiter               limiters.RequestsLimiter `optgen:"notnil"`
