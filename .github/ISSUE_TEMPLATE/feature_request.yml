@@ -31,6 +31,7 @@ body:
       description: Which package would this feature belong to?
       options:
         - clientip
+        - dnslookup
         - egressrule
         - grpc/metadata
         - hmacsign
