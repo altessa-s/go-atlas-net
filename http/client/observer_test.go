@@ -371,9 +371,25 @@ func TestWithoutCircuitBreakerDownstreamRejection(t *testing.T) {
 
 	const retries = httpclient.DefaultBreakerMinRequests + 1
 
+	policies := []struct {
+		name   string
+		option httpclient.Option
+		calls  int
+	}{
+		{name: "without retry", option: httpclient.WithoutRetry(), calls: 1},
+		{name: "built-in policy", calls: retries + 1},
+		{name: "default handler", option: httpclient.WithRetryPolicyHandler(httpclient.DefaultRetryPolicy), calls: retries + 1},
+		{
+			name: "delegating handler",
+			option: httpclient.WithRetryPolicyHandler(func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+				return httpclient.DefaultRetryPolicy(ctx, resp, err)
+			}),
+			calls: retries + 1,
+		},
+	}
 	for _, sentinel := range []error{gobreaker.ErrOpenState, gobreaker.ErrTooManyRequests} {
-		for _, retry := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/retry=%t", sentinel, retry), func(t *testing.T) {
+		for _, policy := range policies {
+			t.Run(fmt.Sprintf("%s/%s", sentinel, policy.name), func(t *testing.T) {
 				var calls int
 
 				cause := fmt.Errorf("downstream breaker: %w", sentinel)
@@ -388,8 +404,8 @@ func TestWithoutCircuitBreakerDownstreamRejection(t *testing.T) {
 					httpclient.WithoutCircuitBreaker(), httpclient.WithObserver(observer),
 					httpclient.WithRetryMax(retries), httpclient.WithRetryWait(time.Nanosecond, time.Nanosecond),
 				}
-				if !retry {
-					opts = append(opts, httpclient.WithoutRetry())
+				if policy.option != nil {
+					opts = append(opts, policy.option)
 				}
 
 				c := httpclient.New(opts...)
@@ -403,14 +419,12 @@ func TestWithoutCircuitBreakerDownstreamRejection(t *testing.T) {
 				assert.ErrorIs(t, err, sentinel)
 				assert.True(t, httpclient.IsCircuitBreakerOpen(err))
 				assert.Nil(t, httpclient.IsCircuitBreakerError(err))
+				assert.Equal(t, policy.calls, calls)
 
-				if retry {
+				if policy.calls > 1 {
 					var exhausted *httpclient.RetryExhaustedError
 
 					assert.ErrorAs(t, err, &exhausted)
-					assert.Equal(t, retries+1, calls)
-				} else {
-					assert.Equal(t, 1, calls)
 				}
 			})
 		}
