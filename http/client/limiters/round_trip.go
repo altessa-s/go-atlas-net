@@ -21,7 +21,7 @@ type RoundTripper struct {
 }
 
 // NewRoundTripper creates a [RoundTripper] that calls limiter.Allow with the
-// request hostname before delegating to next. If next is nil,
+// canonical request host ([HostKey]) before delegating to next. If next is nil,
 // [net/http.DefaultTransport] is used. A nil limiter (including a typed nil
 // and the nil returned by [Chain] with no limiters) makes the RoundTripper a
 // pass-through that forwards every request to next unchecked.
@@ -42,7 +42,8 @@ func NewRoundTripper(next http.RoundTripper, limiter RequestsLimiter) *RoundTrip
 	}
 }
 
-// RoundTrip checks [RequestsLimiter.Allow] using the request hostname as key.
+// RoundTrip checks [RequestsLimiter.Allow] using the canonical request host
+// ([HostKey]) as key, so every spelling of a destination shares one budget.
 // If the limiter returns a non-nil error the request is rejected without
 // reaching the network, its body closed, with a [*RateLimitError] wrapping that error (a
 // limiter that already returns a *RateLimitError, for example with RetryAfter
@@ -53,7 +54,7 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		return rt.next.RoundTrip(req)
 	}
 
-	host := req.URL.Hostname()
+	host := HostKey(req.URL.Hostname())
 	if err := rt.limiter.Allow(req.Context(), host); err != nil {
 		// The request is not handed on: its body is ours to close, as
 		// http.RoundTripper requires.

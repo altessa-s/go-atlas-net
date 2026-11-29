@@ -56,3 +56,13 @@ func BenchmarkChain_Allow(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkHostKey(b *testing.B) {
+	for _, host := range []string{"victim.com", "Victim.Com.", "bücher.example", "2001:db8::1"} {
+		b.Run(host, func(b *testing.B) {
+			for b.Loop() {
+				_ = HostKey(host)
+			}
+		})
+	}
+}

@@ -511,3 +511,38 @@ func TestBreakersStatesCallbackCreatesBreaker(t *testing.T) {
 		t.Fatal("States deadlocked on a state-change callback creating a breaker")
 	}
 }
+
+func TestBreakerHostKey(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		host string
+		want string
+	}{
+		{"api.test", "api.test"},
+		{"API.Test.", "api.test"},
+		{"Api.test:8080", "api.test:8080"},
+		{"api.test.:8080", "api.test:8080"},
+		{"203.0.113.7:443", "203.0.113.7:443"},
+		{"[2001:DB8::1]:443", "[2001:db8::1]:443"},
+		{"[2001:DB8::1]", "2001:db8::1"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.host, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, tc.want, breakerHostKey(tc.host))
+		})
+	}
+}
+
+func TestCanonicalBreakerSettings(t *testing.T) {
+	t.Parallel()
+
+	require.Nil(t, canonicalBreakerSettings(nil))
+
+	s := &CircuitBreakerSettings{Name: "x"}
+	got := canonicalBreakerSettings(map[string]*CircuitBreakerSettings{"API.Test.": s})
+	require.Same(t, s, got["api.test"])
+}

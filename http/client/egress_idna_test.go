@@ -158,7 +158,8 @@ func TestWithEgressPolicy_ProxyUnicodeFullStops(t *testing.T) {
 
 	p, proxyURL := startProxy(t)
 	policy := mustEgressPolicy(t, loopbackAllow, []httpclient.EgressRule{{Host: "blocked.example"}})
-	c := httpclient.New(httpclient.WithProxyURL(proxyURL), httpclient.WithEgressPolicy(policy), httpclient.WithRetryMax(0))
+	c := httpclient.New(httpclient.WithProxyURL(proxyURL), httpclient.WithEgressPolicy(policy), httpclient.WithRetryMax(0),
+		httpclient.WithoutCircuitBreaker())
 
 	for _, stop := range unicodeStops {
 		for _, target := range []string{
@@ -182,7 +183,7 @@ func TestSSRFProxy_UnicodeFullStops(t *testing.T) {
 	t.Parallel()
 
 	p, proxyURL := startProxy(t)
-	c := httpclient.New(httpclient.WithProxyURL(proxyURL), proxyLoopback, httpclient.WithRetryMax(0))
+	c := httpclient.New(httpclient.WithProxyURL(proxyURL), proxyLoopback, httpclient.WithRetryMax(0), httpclient.WithoutCircuitBreaker())
 
 	for _, stop := range unicodeStops {
 		for _, target := range []string{
