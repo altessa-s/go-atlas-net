@@ -252,6 +252,8 @@ func WithRetryWait(minDur, maxDur time.Duration) Option {
 // WithCircuitBreakerSettings configures circuit breaker settings for a specific hostname.
 // This allows different hosts to have different circuit breaker configurations.
 // The hostname should match the host part of the URL (e.g., "api.example.com").
+// Hosts are compared in canonical form, so case, a trailing dot and the IDNA
+// spelling of a name do not matter.
 //
 // Example:
 //
