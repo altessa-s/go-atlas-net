@@ -7,14 +7,18 @@ package client_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sony/gobreaker/v2"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/altessa-s/go-atlas-net/httpx"
@@ -253,4 +257,210 @@ func TestObserver_BreakerEvents(t *testing.T) {
 			require.True(t, obs.done[len(obs.done)-1].Failed, "the rejected request failed")
 		})
 	}
+}
+
+// TestWithoutCircuitBreaker sends every request to the transport however often it fails: no breaker rejects one, not
+// even a host with explicit settings, the observer sees no breaker event, the breakers stay closed and transport errors
+// keep their redaction. The same client with breakers rejects requests, which shows the failures do trip a breaker.
+func TestWithoutCircuitBreaker(t *testing.T) {
+	t.Parallel()
+
+	const attempts = 20
+
+	for _, disabled := range []bool{true, false} {
+		var calls, predicateCalls, stateChanges atomic.Int64
+
+		cause := &os.SyscallError{Syscall: "read", Err: io.ErrUnexpectedEOF}
+
+		transport := httpx.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			calls.Add(1)
+
+			if req.URL.Host == "replies.test" {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("busy")), Request: req}, nil
+			}
+
+			return nil, fmt.Errorf("read failed for secret-token: %w", cause)
+		})
+		observer := &recordingObserver{}
+		opts := []httpclient.Option{
+			httpclient.WithoutSSRFProtection(), httpclient.WithClient(&http.Client{Transport: transport}),
+			httpclient.WithoutRetry(), httpclient.WithObserver(observer), httpclient.WithBreakerTimeout(time.Hour),
+			httpclient.WithBreakerIsSuccessful(func(err error) bool {
+				predicateCalls.Add(1)
+				return err == nil
+			}),
+			httpclient.WithCircuitBreakerSettings("configured.test", &httpclient.CircuitBreakerSettings{
+				Timeout:     time.Hour,
+				ReadyToTrip: func(gobreaker.Counts) bool { return true },
+				OnStateChange: func(string, gobreaker.State, gobreaker.State) {
+					stateChanges.Add(1)
+				},
+			}),
+		}
+
+		if disabled {
+			opts = append(opts, httpclient.WithoutCircuitBreaker())
+		}
+
+		c := httpclient.New(opts...)
+
+		var rejected int
+
+		for i := range attempts {
+			host := []string{"down.test", "configured.test"}[i%2]
+			err := observePost(t, c, "http://"+host+"/")
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "secret-token")
+
+			if disabled {
+				require.ErrorIs(t, err, cause)
+
+				var got *os.SyscallError
+
+				require.ErrorAs(t, err, &got)
+				require.Same(t, cause, got)
+			}
+
+			if httpclient.IsCircuitBreakerOpen(err) {
+				rejected++
+			}
+		}
+
+		if !disabled {
+			require.Positive(t, rejected, "the failures trip a breaker")
+			require.Less(t, calls.Load(), int64(attempts))
+			require.Positive(t, predicateCalls.Load())
+			require.Positive(t, stateChanges.Load())
+
+			continue
+		}
+
+		require.Zero(t, rejected)
+		require.Equal(t, int64(attempts), calls.Load())
+		require.Zero(t, predicateCalls.Load())
+		require.Zero(t, stateChanges.Load())
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://replies.test/", nil)
+		require.NoError(t, err)
+
+		resp, err := c.Do(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, "busy", string(body))
+		require.NoError(t, resp.Body.Close())
+
+		observer.mu.Lock()
+		defer observer.mu.Unlock()
+
+		require.Empty(t, observer.rejected)
+		require.Empty(t, observer.states)
+		require.Len(t, observer.done, attempts+1)
+		require.NotNil(t, observer.breakers)
+
+		require.Equal(t, []gobreaker.State{gobreaker.StateClosed}, observer.breakers.States())
+		require.Equal(t, gobreaker.StateClosed, observer.breakers.HostState("configured.test"))
+		require.Empty(t, observer.breakers.ConfiguredHosts())
+	}
+}
+
+func TestWithoutCircuitBreakerDownstreamRejection(t *testing.T) {
+	t.Parallel()
+
+	const retries = httpclient.DefaultBreakerMinRequests + 1
+
+	policies := []struct {
+		name   string
+		option httpclient.Option
+		calls  int
+	}{
+		{name: "without retry", option: httpclient.WithoutRetry(), calls: 1},
+		{name: "built-in policy", calls: retries + 1},
+		{name: "default handler", option: httpclient.WithRetryPolicyHandler(httpclient.DefaultRetryPolicy), calls: retries + 1},
+		{
+			name: "delegating handler",
+			option: httpclient.WithRetryPolicyHandler(func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+				return httpclient.DefaultRetryPolicy(ctx, resp, err)
+			}),
+			calls: retries + 1,
+		},
+	}
+	for _, sentinel := range []error{gobreaker.ErrOpenState, gobreaker.ErrTooManyRequests} {
+		for _, policy := range policies {
+			t.Run(fmt.Sprintf("%s/%s", sentinel, policy.name), func(t *testing.T) {
+				var calls int
+
+				cause := fmt.Errorf("downstream breaker: %w", sentinel)
+				transport := httpx.RoundTripperFunc(func(*http.Request) (*http.Response, error) {
+					calls++
+					return nil, cause
+				})
+				observer := &recordingObserver{}
+
+				opts := []httpclient.Option{
+					httpclient.WithoutSSRFProtection(), httpclient.WithClient(&http.Client{Transport: transport}),
+					httpclient.WithoutCircuitBreaker(), httpclient.WithObserver(observer),
+					httpclient.WithRetryMax(retries), httpclient.WithRetryWait(time.Nanosecond, time.Nanosecond),
+				}
+				if policy.option != nil {
+					opts = append(opts, policy.option)
+				}
+
+				c := httpclient.New(opts...)
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://downstream.test/", nil)
+				require.NoError(t, err)
+
+				_, err = c.Do(req)
+				require.Error(t, err)
+				assert.Empty(t, observer.rejected)
+				assert.ErrorIs(t, err, cause)
+				assert.ErrorIs(t, err, sentinel)
+				assert.True(t, httpclient.IsCircuitBreakerOpen(err))
+				assert.Nil(t, httpclient.IsCircuitBreakerError(err))
+				assert.Equal(t, policy.calls, calls)
+
+				if policy.calls > 1 {
+					var exhausted *httpclient.RetryExhaustedError
+
+					assert.ErrorAs(t, err, &exhausted)
+				}
+			})
+		}
+	}
+}
+
+func TestWithoutCircuitBreakerBoundsTransportError(t *testing.T) {
+	t.Parallel()
+
+	causes := make([]error, 1025)
+	for i := range causes {
+		causes[i] = io.ErrUnexpectedEOF
+	}
+
+	cause := errors.Join(causes...)
+	transport := httpx.RoundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return nil, cause
+	})
+	c := httpclient.New(
+		httpclient.WithoutSSRFProtection(), httpclient.WithClient(&http.Client{Transport: transport}),
+		httpclient.WithoutCircuitBreaker(), httpclient.WithoutRetry(),
+	)
+	err := observePost(t, c, "http://downstream.test/")
+	require.ErrorIs(t, err, httpclient.ErrUninspectableCause)
+	require.NotErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
+func observePost(t *testing.T, c *http.Client, url string) error {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader("body"))
+	require.NoError(t, err)
+
+	resp, err := c.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+
+	return err
 }

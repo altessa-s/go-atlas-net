@@ -24,6 +24,10 @@ func DefaultRetryableStatuses() []int {
 // defaultRetryableStatuses backs [DefaultRetryPolicy]; it is never modified.
 var defaultRetryableStatuses = DefaultRetryableStatuses()
 
+// retryPolicyBreakerDisabledKey carries the invoking client's breaker setting
+// in the context passed to its retry policy handler.
+type retryPolicyBreakerDisabledKey struct{}
+
 // DefaultRetryPolicy is the built-in retry classification in the
 // [RetryPolicyHandler] form, for a custom policy that delegates to it for the
 // cases it does not decide itself. It retries a transport error unless
@@ -45,6 +49,9 @@ var defaultRetryableStatuses = DefaultRetryableStatuses()
 // It always uses [DefaultRetryableStatuses]: [WithRetryableStatuses] changes
 // the statuses of the built-in classification, which applies when no
 // [WithRetryPolicyHandler] is set.
+//
+// Pass the handler's context when delegating so [DefaultRetryPolicy] honors
+// [WithoutCircuitBreaker] for errors from downstream breakers.
 //
 // DefaultRetryPolicy classifies by status and error only, never by method: it
 // classifies the same status or error identically for a GET and a POST. Whether
@@ -85,7 +92,9 @@ var defaultRetryableStatuses = DefaultRetryableStatuses()
 //	}
 func DefaultRetryPolicy(ctx context.Context, resp *http.Response, err error) (bool, error) {
 	if err != nil {
-		classified := classifyTransportError(ctx, err)
+		breakerDisabled, _ := ctx.Value(retryPolicyBreakerDisabledKey{}).(bool)
+
+		classified := classifyTransportError(ctx, err, breakerDisabled)
 		if retryable(classified) {
 			return true, err
 		}

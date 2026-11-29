@@ -156,8 +156,18 @@ type options struct {
 	// supplied with WithClient (on a copy; the caller's client is unchanged).
 	// Set it with the generated WithoutRedirects.
 	withoutRedirects bool `opt:"Redirects" optval:"invert"`
-	logger           *slog.Logger
-	limiter          limiters.RequestsLimiter `optgen:"notnil"`
+	// withoutCircuitBreaker disables this client's circuit breakers.
+	// Transport errors retain their bounded causes and redacted text.
+	// The breaker options (WithBreaker*, WithCircuitBreakerSettings,
+	// WithMaxHostBreakers) have no effect, Breakers reports closed states
+	// and no configured hosts, and the Observer receives no breaker events.
+	// IsCircuitBreakerOpen can still match errors from a downstream breaker.
+	// Set it with the generated WithoutCircuitBreaker when the caller
+	// classifies failures and schedules retries itself, for example from
+	// a work queue.
+	withoutCircuitBreaker bool `opt:"CircuitBreaker" optval:"invert"`
+	logger                *slog.Logger
+	limiter               limiters.RequestsLimiter `optgen:"notnil"`
 	// limiterPerAttempt, set by the generated WithLimiterPerAttempt, places
 	// the limiter under the retry layer instead of around it, so every retry
 	// attempt waits on (or is refused by) the limiter too, not only the
@@ -242,6 +252,8 @@ func WithRetryWait(minDur, maxDur time.Duration) Option {
 // WithCircuitBreakerSettings configures circuit breaker settings for a specific hostname.
 // This allows different hosts to have different circuit breaker configurations.
 // The hostname should match the host part of the URL (e.g., "api.example.com").
+// Hosts are compared in canonical form, so case, a trailing dot and the IDNA
+// spelling of a name do not matter.
 //
 // Example:
 //
