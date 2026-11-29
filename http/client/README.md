@@ -14,7 +14,7 @@ constructors are available: `New` returns a bare `*http.Client` suitable for any
 |--------------------|------------------------------------------------------------------------------------------------------------------------|
 | Connection pooling | Automatic TCP connection pooling and keep-alive configuration via pooled transport                                     |
 | Retry              | Exponential backoff with jitter, configurable min/max wait and attempt count                                           |
-| Circuit breaker    | A breaker per destination host (bounded by `WithMaxHostBreakers`), with per-host overrides and state-change callbacks  |
+| Circuit breaker    | A breaker per destination host, spellings of one name sharing it (bounded by `WithMaxHostBreakers`), with per-host overrides and state-change callbacks  |
 | Rate limiting      | Pluggable client-side rate limiting via `WithLimiter` and `limiters.RequestsLimiter`                                   |
 | SSRF protection    | Blocks connections to private/local IPs after DNS resolution, with CIDR allowlist                                      |
 | Proxy              | Declarative HTTP/SOCKS5 proxy via `WithProxy`/`WithProxyURL`/`WithProxyFunc`, or `WithoutProxy` to bypass env defaults |
