@@ -75,6 +75,7 @@ type retryRoundTripper struct {
 	errorHandler       ErrorHandler
 	retryPolicyHandler RetryPolicyHandler
 	observer           Observer
+	breakerDisabled    bool
 	// attemptTimeout bounds every attempt (limiter wait under
 	// WithLimiterPerAttempt, connection, reply and body); non-positive leaves
 	// attempts bounded by the request context only.
@@ -1290,7 +1291,7 @@ func (c *retryCall) try(ctx context.Context) error {
 	// A breaker rejection is reported from the attempt's own outcome, once,
 	// before any classification: a retry policy (WithoutRetry's pass-through
 	// among them) may replace or suppress the error the caller then gets.
-	if IsCircuitBreakerOpen(err) {
+	if !c.rt.breakerDisabled && IsCircuitBreakerOpen(err) {
 		c.rt.observer.BreakerRejected(AttemptEvent{Method: c.base.Method, Host: c.base.URL.Hostname()})
 	}
 
@@ -1301,7 +1302,7 @@ func (c *retryCall) try(ctx context.Context) error {
 
 	// Default classification.
 	if err != nil {
-		return classifyTransportError(ctx, err)
+		return classifyTransportError(ctx, err, c.rt.breakerDisabled)
 	}
 
 	classified := c.rt.classifyResponse(resp)
@@ -1317,6 +1318,7 @@ func (c *retryCall) try(ctx context.Context) error {
 // applyPolicy classifies an attempt's outcome with the caller's
 // RetryPolicyHandler.
 func (c *retryCall) applyPolicy(ctx context.Context, resp *http.Response, err error) error {
+	ctx = context.WithValue(ctx, retryPolicyBreakerDisabledKey{}, c.rt.breakerDisabled)
 	retry, policyErr := c.rt.retryPolicyHandler(ctx, resp, err)
 	// The handler's error is logged, stored and returned: it renders
 	// trusted text only, as a transport error does (it may quote
@@ -1738,7 +1740,7 @@ func retryable(err error) bool {
 
 // classifyTransportError examines a transport-level error and wraps it as
 // non-retryable when appropriate, matching the former retryPolicy logic.
-func classifyTransportError(ctx context.Context, err error) error {
+func classifyTransportError(ctx context.Context, err error, breakerDisabled bool) error {
 	if coreerrs.IsContextCanceledOrDeadlineExceeded(ctx.Err()) {
 		return &NonRetryableError{Err: coreerrs.Wrapf(ctx.Err(), "request context error")}
 	}
@@ -1759,7 +1761,7 @@ func classifyTransportError(ctx context.Context, err error) error {
 		return &NonRetryableError{Err: err}
 	}
 
-	if errors.Is(err, gobreaker.ErrOpenState) || errors.Is(err, gobreaker.ErrTooManyRequests) {
+	if !breakerDisabled && (errors.Is(err, gobreaker.ErrOpenState) || errors.Is(err, gobreaker.ErrTooManyRequests)) {
 		var state string
 		if errors.Is(err, gobreaker.ErrOpenState) {
 			state = "open"

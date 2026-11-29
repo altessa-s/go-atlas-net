@@ -10,11 +10,11 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -227,49 +227,56 @@ func TestRetryDropsDeletedAndExpiredJarCookies(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		session  *http.Cookie
+		lifetime time.Duration
 		setFirst func(w http.ResponseWriter)
-		wait     time.Duration
 	}{
 		{
 			name:     "deleted by the discarded reply",
-			session:  &http.Cookie{Name: "session", Value: "old", Path: "/"},
 			setFirst: func(w http.ResponseWriter) { http.SetCookie(w, &http.Cookie{Name: "session", Path: "/", MaxAge: -1}) },
-			wait:     time.Millisecond,
 		},
 		{
-			name:    "expired during the backoff",
-			session: &http.Cookie{Name: "session", Value: "old", Path: "/", Expires: time.Now().Add(time.Second)},
-			wait:    1500 * time.Millisecond,
+			name:     "expired during the backoff",
+			lifetime: time.Second,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			rec := &cookieRecorder{failures: 1, setFirst: tc.setFirst}
-			srv := httptest.NewServer(rec)
-			t.Cleanup(srv.Close)
+			// The in-memory server lets synctest advance both the retry timer and
+			// the standard jar's time.Now during backoff.
+			synctest.Test(t, func(t *testing.T) {
+				const backoff = 2 * time.Second
 
-			jar, err := cookiejar.New(nil)
-			require.NoError(t, err)
-			u, err := url.Parse(srv.URL)
-			require.NoError(t, err)
-			jar.SetCookies(u, []*http.Cookie{tc.session})
+				rec := &cookieRecorder{failures: 1, setFirst: tc.setFirst}
+				srv := httptest.NewTestServer(t, rec)
+				base := srv.Client()
+				jar, err := cookiejar.New(nil)
+				require.NoError(t, err)
 
-			c := httpclient.New(loopback, httpclient.WithClient(&http.Client{Jar: jar}),
-				httpclient.WithRetryMax(1), httpclient.WithRetryWait(tc.wait, tc.wait), httpclient.WithRetryJitter(0))
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
-			require.NoError(t, err)
-			req.AddCookie(&http.Cookie{Name: "user", Value: "1"})
-			resp, err := c.Do(req)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = resp.Body.Close() })
+				base.Jar = jar
 
-			seen := rec.seen()
-			require.Len(t, seen, 2)
-			require.Equal(t, "user=1; session=old", seen[0])
-			require.Equal(t, "user=1", seen[1], "the stale jar cookie is not resent; the caller's cookie is")
+				c := httpclient.New(httpclient.WithoutSSRFProtection(), httpclient.WithClient(base),
+					httpclient.WithRetryMax(1), httpclient.WithRetryWait(backoff, backoff), httpclient.WithRetryJitter(0))
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+				require.NoError(t, err)
+				req.AddCookie(&http.Cookie{Name: "user", Value: "1"})
+
+				session := &http.Cookie{Name: "session", Value: "old", Path: "/"}
+				if tc.lifetime > 0 {
+					session.Expires = time.Now().Add(tc.lifetime)
+				}
+
+				jar.SetCookies(req.URL, []*http.Cookie{session})
+				resp, err := c.Do(req)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = resp.Body.Close() })
+
+				seen := rec.seen()
+				require.Len(t, seen, 2)
+				require.Equal(t, "user=1; session=old", seen[0])
+				require.Equal(t, "user=1", seen[1], "the stale jar cookie is not resent; the caller's cookie is")
+			})
 		})
 	}
 }

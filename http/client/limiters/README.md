@@ -12,6 +12,10 @@ A denial is returned as a `*RateLimitError` for the request host that wraps the 
 sentinel or context error stays visible); a limiter that already returns a `*RateLimitError` (for example with `RetryAfter`) is passed through. The
 error never quotes the request URL. `client.WithLimiter` installs this RoundTripper, so both paths classify the same.
 
+The key is the canonical host (`HostKey`): lower case, without a trailing dot, internationalized names in punycode, IP literals in canonical text form
+without brackets. `VICTIM.com`, `victim.com.` and an IDNA spelling of one name therefore share one budget, and a redirect chain cannot multiply a
+per-destination limit by changing the spelling. The port is not part of the key. `RateLimitError.Host` carries the same canonical host.
+
 ## Key types
 
 | Type / Interface    | Description                                                                            |
@@ -26,6 +30,7 @@ error never quotes the request URL. `client.WithLimiter` installs this RoundTrip
 | Function          | Description                                                                              |
 |-------------------|------------------------------------------------------------------------------------------|
 | `NewRoundTripper` | Wraps an `http.RoundTripper` with per-host rate limiting via `RequestsLimiter`; a nil limiter passes through |
+| `HostKey`         | Canonical limiter key of a request host; use it when keying by host outside a `RoundTripper` |
 | `IsRateLimitError`| Extracts a `*RateLimitError` from an error chain (nil otherwise)                         |
 | `Chain`           | Consults limiters in order and stops at the first refusal; skips nil, returns nil or the single limiter as is |
 

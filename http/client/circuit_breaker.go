@@ -8,7 +8,9 @@ import (
 	"cmp"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/altessa-s/go-atlas-core/text/strings/intern"
 
+	"github.com/altessa-s/go-atlas-net/http/client/limiters"
 	"github.com/altessa-s/go-atlas-net/httpx"
 
 	coreerrs "github.com/altessa-s/go-atlas-core/errors"
@@ -62,6 +65,8 @@ var (
 
 type circuitBreakerClient struct {
 	*gobreaker.CircuitBreaker[*http.Response]
+	// disabled sends every request to the transport without a breaker; see [WithoutCircuitBreaker]
+	disabled bool
 	client   *http.Client
 	logger   *slog.Logger
 	observer Observer
@@ -213,6 +218,10 @@ func newCircuitBreakerClient(opts options) *circuitBreakerClient {
 		httpClient = applySSRFProtection(httpClient, opts)
 	}
 
+	if opts.withoutCircuitBreaker {
+		return &circuitBreakerClient{disabled: true, client: httpClient}
+	}
+
 	// Generate circuit breaker name
 	var cbName string
 	if opts.breakerName != "" {
@@ -226,7 +235,7 @@ func newCircuitBreakerClient(opts options) *circuitBreakerClient {
 		logger:              opts.logger,
 		observer:            opts.observer,
 		hostBreakers:        make(map[string]*gobreaker.CircuitBreaker[*http.Response]),
-		hostBreakerSettings: opts.hostBreakerSettings,
+		hostBreakerSettings: canonicalBreakerSettings(opts.hostBreakerSettings),
 		maxHostBreakers:     opts.maxHostBreakers,
 		breakerMaxRequests:  opts.breakerMaxRequests,
 		breakerInterval:     opts.breakerInterval,
@@ -252,6 +261,34 @@ func newCircuitBreakerClient(opts options) *circuitBreakerClient {
 	})
 
 	return client
+}
+
+// breakerHostKey returns the breaker key of a request's host[:port]: the host
+// in its canonical form ([limiters.HostKey]) and the port as written, so every
+// spelling of one destination shares one breaker.
+func breakerHostKey(hostport string) string {
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return limiters.HostKey(strings.Trim(hostport, "[]"))
+	}
+
+	return net.JoinHostPort(limiters.HostKey(host), port)
+}
+
+// canonicalBreakerSettings returns settings keyed by [breakerHostKey], so a
+// host configured in any spelling is matched by every spelling of it. A nil
+// map stays nil.
+func canonicalBreakerSettings(settings map[string]*CircuitBreakerSettings) map[string]*CircuitBreakerSettings {
+	if settings == nil {
+		return nil
+	}
+
+	out := make(map[string]*CircuitBreakerSettings, len(settings))
+	for host, s := range settings {
+		out[breakerHostKey(host)] = s
+	}
+
+	return out
 }
 
 // internHostname returns an interned version of the hostname for memory optimization.
@@ -390,13 +427,21 @@ func closeIdleConnections(rt http.RoundTripper) {
 
 // newCircuitBreakerRoundTripper creates a new round tripper with host-specific circuit breaker support
 func (c *circuitBreakerClient) newCircuitBreakerRoundTripper(next http.RoundTripper) http.RoundTripper {
-	return idleClosingRoundTripper{next: next, RoundTripperFunc: func(req *http.Request) (*http.Response, error) {
-		// Get the appropriate circuit breaker for this host
-		breaker := c.getBreakerForHost(req.URL.Host)
+	if c.disabled {
+		return idleClosingRoundTripper{next: next, RoundTripperFunc: func(req *http.Request) (*http.Response, error) {
+			res, err := next.RoundTrip(req)
+			if err != nil {
+				return nil, redactTransportError(err)
+			}
 
+			return res, nil
+		}}
+	}
+
+	return idleClosingRoundTripper{next: next, RoundTripperFunc: func(req *http.Request) (*http.Response, error) {
 		invoked := false
 
-		res, err := breaker.Execute(func() (*http.Response, error) {
+		attempt := func() (*http.Response, error) {
 			invoked = true
 			res, err := next.RoundTrip(req) //nolint:bodyclose
 			// Bound the graph before gobreaker invokes the predicate under its
@@ -406,7 +451,9 @@ func (c *circuitBreakerClient) newCircuitBreakerRoundTripper(next http.RoundTrip
 			}
 
 			return res, err
-		})
+		}
+
+		res, err := c.getBreakerForHost(breakerHostKey(req.URL.Host)).Execute(attempt)
 		if err != nil {
 			if !invoked && req.Body != nil {
 				// Rejected before delegation (an open or saturated breaker):

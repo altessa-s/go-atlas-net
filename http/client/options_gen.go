@@ -105,6 +105,24 @@ func WithBreakerTimeout(v time.Duration) Option {
 	}
 }
 
+// WithoutCircuitBreaker disables the withoutCircuitBreaker option.
+//
+// withoutCircuitBreaker disables this client's circuit breakers.
+// Transport errors retain their bounded causes and redacted text.
+// The breaker options (WithBreaker*, WithCircuitBreakerSettings,
+// WithMaxHostBreakers) have no effect, Breakers reports closed states
+// and no configured hosts, and the Observer receives no breaker events.
+// IsCircuitBreakerOpen can still match errors from a downstream breaker.
+// Set it with the generated WithoutCircuitBreaker when the caller
+// classifies failures and schedules retries itself, for example from
+// a work queue.
+func WithoutCircuitBreaker() Option {
+	return func(o *options) {
+		value := true
+		o.withoutCircuitBreaker = value
+	}
+}
+
 // WithClient sets the client option.
 func WithClient(v *http.Client) Option {
 	return func(o *options) {

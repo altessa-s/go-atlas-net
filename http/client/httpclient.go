@@ -162,6 +162,7 @@ func (c *Client) retractableClient() *http.Client {
 		errorHandler:       c.options.errorHandler,
 		retryPolicyHandler: retryPolicy,
 		observer:           c.options.observer,
+		breakerDisabled:    cbClient.disabled,
 		retryAfterMax:      c.options.retryAfterMax,
 		attemptTimeout:     c.options.attemptTimeout,
 		jar:                jar,

@@ -12,6 +12,9 @@
 // parent [github.com/altessa-s/go-atlas-net/http/client] package via
 // [client.WithLimiter].
 //
+// Requests are keyed by the canonical host ([HostKey]), so every spelling of a
+// destination (case, trailing dot, IDNA form) shares one budget.
+//
 // A denial is returned as a [*RateLimitError] wrapping the limiter's error;
 // it matches [ErrRateLimited] through errors.Is.
 //
