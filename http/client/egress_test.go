@@ -290,6 +290,44 @@ func TestEgressPolicy_ForUntrustedTargetsRedirect(t *testing.T) {
 	require.Contains(t, httpclient.IsSSRFError(err).Rule, "deny[0]")
 }
 
+func TestEgressPolicy_ForUntrustedTargetsSpecialPurposeDial(t *testing.T) {
+	t.Parallel()
+
+	p := mustEgressPolicy(t, []httpclient.EgressRule{
+		{CIDR: netip.MustParsePrefix("0.0.0.0/0")},
+		{CIDR: netip.MustParsePrefix("::/0")},
+	}, nil)
+	stop := errors.New("stop before connect")
+	dial := p.ForUntrustedTargets().DialContext(&net.Dialer{Control: func(_, _ string, _ syscall.RawConn) error {
+		return stop
+	}})
+
+	for _, tc := range []struct {
+		name string
+		addr string
+	}{
+		{"discard-only", "100::1"},
+		{"dummy prefix first", "100:0:0:1::"},
+		{"dummy prefix last", "100::1:ffff:ffff:ffff:ffff"},
+		{"mapped", "::ffff:169.254.169.254"},
+		{"compatible", "::a9fe:a9fe"},
+		{"NAT64", "64:ff9b::a9fe:a9fe"},
+		{"6to4", "2002:a9fe:a9fe::1"},
+		{"Teredo", "2001:0:808:808:0:ffff:5601:5601"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dst := netip.AddrPortFrom(netip.MustParseAddr(tc.addr), 443)
+			require.NoError(t, p.Check(tc.addr, dst))
+
+			conn, err := dial(t.Context(), "tcp", dst.String())
+			require.Nil(t, conn)
+			require.ErrorIs(t, err, httpclient.ErrSSRFBlocked)
+		})
+	}
+}
+
 func TestEgressPolicy_DialContext(t *testing.T) {
 	t.Parallel()
 
