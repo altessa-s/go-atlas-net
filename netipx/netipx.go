@@ -30,6 +30,7 @@ var privateAndLocalRanges = []netip.Prefix{
 	netip.MustParsePrefix("::/128"),             // RFC 4291: Unspecified Address
 	netip.MustParsePrefix("::1/128"),            // RFC 4291: Loopback Address
 	netip.MustParsePrefix("100::/64"),           // RFC 6666: Discard Address Block
+	netip.MustParsePrefix("100:0:0:1::/64"),     // IANA IPv6 Special-Purpose Address Registry: Dummy IPv6 Prefix (RFC 9780)
 	netip.MustParsePrefix("2001::/23"),          // RFC 2928: IETF Protocol Assignments
 	netip.MustParsePrefix("2001:2::/48"),        // RFC 5180: Benchmarking
 	netip.MustParsePrefix("2001:db8::/32"),      // RFC 3849: Documentation
